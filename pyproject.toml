@@ -34,4 +34,4 @@ missing-attribute = "ignore"
 import-not-found = "ignore"
 
 [tool.ruff.lint]
-ignore = ["E701","E702","E722","I001"]
+ignore = ["E701","E702","E722","I001","B006"]

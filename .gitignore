@@ -7,6 +7,7 @@
 *.tar
 
 /__pycache__
+synthetic_testing/__pycache__
 *.xml
 *.csv
 *.json
@@ -27,3 +28,6 @@ dist/
 
 # unused files
 unused/
+
+# include the synthetic data for reproducibility
+!synthetic_testing/synthetic_data/*

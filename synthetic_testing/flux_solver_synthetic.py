@@ -1,34 +1,25 @@
 import numpy as np
 #import matplotlib.pyplot as plt
-from functions import get_combinations, solve_flux_scales, predict_flux
+from functions import get_combinations, solve_flux_scales
 from functions import compute_flux_correction_factor, calculate_correction_factor_weight, calculate_1d_peak#, solve_flux_scales_band
 from time import perf_counter
 from catalog_manager import Catalog, Config, Catalog_set
 from joblib import Parallel, delayed
 from termcolor import colored
-
-# load a catalog normally, but replace the internal flux data
-def inject_synthetic_data(catalogs, ref_flux=1.0, ref_freq=1400e6, spectral_index=-0.8, curvature=0, snr=10):
-    for cat in catalogs:
-        flux = predict_flux(cat.freq, ref_freq, ref_flux, spectral_index, curvature)
-        cat.flux   = np.full(len(cat.ra), flux)
-        cat.e_flux = np.full(len(cat.ra), flux / snr)
-
+from astropy.io import fits
+from pathlib import Path
 
 start = perf_counter()
+DATA_DIR = Path(__file__).resolve().parent / "synthetic_data"
 
-#### all available catalogs
-all_catalogs = Catalog_set([
-    Catalog("vlssr/vlssr_clean.fits",              50e6,   "50m",   scale=1),
-    Catalog("lofar/LoTSS_DR3_v1.0.srl_clean.fits", 100e6,  "100m",  scale=1),
-    Catalog("tgss/tgss_clean.fits",                200e6,  "200m",  scale=1),
-    Catalog("gleam_300/gleam_300_clean.fits",      300e6,  "300m",  scale=1),
-    Catalog("wenss/wenss_clean.fits",              400e6,  "400m",  scale=1),
-    Catalog("racs/racs_low_clean.fits",            500e6,  "500m",  scale=1),
-    Catalog("racs/racs_mid_clean.fits",            1000e6, "1000m", scale=1),
-    Catalog("racs/racs_high_clean.fits",           1500e6, "1500m", scale=1),
-    Catalog("nvss/nvss_clean.fits",                2000e6, "2000m", scale=1),
-    ])
+#### set catalogs
+tag = "constrained"
+cats, true_scales = [], []
+for p in sorted(DATA_DIR.glob(f"N100000_*_{tag}.fits"), key=lambda p: fits.getheader(p, 1)["FREQ"]):
+    hdr = fits.getheader(p, 1)
+    cats.append(Catalog(str(p), hdr["FREQ"] * 1e6, f"F{hdr['FREQ']}", scale=1))
+    true_scales.append(hdr["SCALE"])
+all_catalogs = Catalog_set(cats)
 
 #### available configurations
 config = Config(spectral_damping_factor = 5,
@@ -46,12 +37,6 @@ config = Config(spectral_damping_factor = 5,
 #### Parameters
 debug = False
 config.setup()
-
-# giving all sets flux values based on a simple powerlaw
-inject_synthetic_data(config.catalogs, ref_flux=1.0, ref_freq=1400e6, spectral_index=-0.8, curvature=0, snr=10)
-
-# catalog[1] will be given a flux value twice as high --> result should be a correction factor of 0.5
-inject_synthetic_data([config.catalogs[1]], ref_flux=2.0, ref_freq=1400e6, spectral_index=-0.8, curvature=0, snr=10)
 
 # debug print
 for cat in config.catalogs: print(f"  {cat.name:>6s}  {cat.freq/1e6:7.1f} MHz  flux={cat.flux[0]:.3f} Jy  e_flux={cat.e_flux[0]:.3f} Jy")
