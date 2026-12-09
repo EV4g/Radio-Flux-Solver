@@ -1,25 +1,29 @@
 import numpy as np
 #import matplotlib.pyplot as plt
 from functions import get_combinations, solve_flux_scales
-from functions import compute_flux_correction_factor, calculate_correction_factor_weight, calculate_1d_peak#, solve_flux_scales_band
-from time import perf_counter
+from functions import compute_flux_correction_factor, calculate_correction_factor_weight, calculate_1d_peak
 from catalog_manager import Catalog, Config, Catalog_set
 from joblib import Parallel, delayed
 from termcolor import colored
 from astropy.io import fits
 from pathlib import Path
 
-start = perf_counter()
 DATA_DIR = Path(__file__).resolve().parent / "synthetic_data"
 
+tag = "normal"
+
 #### set catalogs
-tag = "constrained"
 cats, true_scales = [], []
 for p in sorted(DATA_DIR.glob(f"N100000_*_{tag}.fits"), key=lambda p: fits.getheader(p, 1)["FREQ"]):
     hdr = fits.getheader(p, 1)
     cats.append(Catalog(str(p), hdr["FREQ"] * 1e6, f"F{hdr['FREQ']}", scale=1))
     true_scales.append(hdr["SCALE"])
 all_catalogs = Catalog_set(cats)
+
+# set the tolerance for equality based on data-type
+tolerance = 1.1 # for 'normal' data, 10% is good enough
+if tag == "constrained":
+    tolerance = 1.001 # for constrained data, -any- deviation is concerning, so we take 0.1%
 
 #### available configurations
 config = Config(spectral_damping_factor = 5,
@@ -39,9 +43,9 @@ debug = False
 config.setup()
 
 # debug print
-for cat in config.catalogs: print(f"  {cat.name:>6s}  {cat.freq/1e6:7.1f} MHz  flux={cat.flux[0]:.3f} Jy  e_flux={cat.e_flux[0]:.3f} Jy")
-
-print(f"Setup done at: {(perf_counter() - start):.2f} s")
+print("\n")
+for cat in config.catalogs: print(f"  {cat.name:>6s}  {cat.freq/1e6:7.1f} MHz  flux={np.median(cat.flux):.4f} Jy  e_flux={np.median(cat.e_flux):.4f} Jy")
+print("\n")
 
 ##############################################
 #### System of equations flux-pair solver ####
@@ -87,4 +91,19 @@ print("-------------------------------------------------------------------------
 for i, (scale, cat) in enumerate(zip(scales / scales[config.catalogs.index(config.anchor_catalog)], config.catalogs)):
     print(f"Catalog {cat.name:9} should be multiplied by {scale:.4f}, to get {cat.scale * scale:.4f}", colored("baseline", "yellow") if i == config.catalogs.index(config.anchor_catalog) else "")
 
-print(f"Calculations done at: {(perf_counter() - start):.2f} s")
+print("--------------------------------------------------------------------------")
+total_outside_tolerance = 0
+for i, (scale, cat) in enumerate(zip(scales / scales[config.catalogs.index(config.anchor_catalog)], config.catalogs)):
+
+    # check for outside of tolerance or not
+    diff = abs(np.log(scale / true_scales[i]))
+    outside_tolerance = diff > np.log(tolerance)
+    if outside_tolerance: total_outside_tolerance += 1
+
+    print(f"Catalog {cat.name:9} scale: {scale:.4f}, true scale: {true_scales[i]:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if outside_tolerance else colored("PASS", "green"))
+
+# pass / fail
+if total_outside_tolerance == 0:
+    print(colored("\n---- ALL PASS ----", "green"))
+else:
+    print("Total outside tolerance:", colored(f"{total_outside_tolerance}/{len(config.catalogs)}", "red"))

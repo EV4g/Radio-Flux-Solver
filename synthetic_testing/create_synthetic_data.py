@@ -9,7 +9,7 @@ from pathlib import Path
 # This data is used for testing, to ensure the solver remains accurate.
 
 seed = 42
-pop_size = 20_000
+pop_size = 100_000
 frequencies = [100, 150, 750, 1400]
 scales = [1, 0.8, 1.5, 1.2]
 OUT_DIR = Path(__file__).resolve().parent / "synthetic_data"
