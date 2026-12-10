@@ -381,7 +381,7 @@ class Config:
         self.tau_freefree_theory         = tau_freefree_theory
         self.spectral_curvature_theory   = spectral_curvature_theory
 
-    def setup(self):
+    def setup(self, mute=False):
         # Resolve catalog names to Catalog objects from the global registry
         if self.catalog_names and not self.catalogs:
             self.catalogs = [Catalog_set.registry[name] for name in self.catalog_names]
@@ -432,9 +432,9 @@ class Config:
                     valid = ((cat.ra >= ra_min) & (cat.ra <= ra_max) & (cat.dec >= dec_min) & (cat.dec <= dec_max))
                 self.catalogs[i] = cat.create_subset(valid)
             if self.reference_file is not None or self.footprint_box is not None:
-                if cat is not self.anchor_catalog:
+                if cat is not self.anchor_catalog and not mute:
                     print(f"  {cat.name:14s} load+threshold: {(perf_counter()-t0):.2f}s ({n_rows:>8d} rows) --> {len(self.catalogs[i].ra):>8d} rows kept")
-            else:
+            elif not mute:
                 print(f"  {cat.name:14s} load+threshold: {(perf_counter()-t0):.2f}s ({n_rows:>8d} rows)")
             
             
@@ -451,5 +451,5 @@ class Config:
         Parallel(n_jobs=-1, backend='threading')(
             delayed(cat.precompute_match_arrays)() for cat in self.catalogs
         )
-        if True:
+        if not mute:
             print(f"  precompute_match_arrays: {(perf_counter()-t0):.2f}s")
