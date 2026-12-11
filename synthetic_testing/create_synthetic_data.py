@@ -21,7 +21,7 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
                                              ref_freq=144,
                                              freq=[100, 150, 750, 1400],
                                              scale=[0.5, 1, 1.5, 1.2],
-                                             e_loc_scale=None, flat_frac=0, jitter=False, rms=None,
+                                             e_loc_scale=None, flat_frac=0, jitter=False, rms=None, e_flux_scale=None,
                                              tag="",
                                              seed=seed):
     
@@ -45,11 +45,12 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
         flat = rng.random(N) < flat_frac
         alpha[flat] = rng.normal(0, spx[1], flat.sum())
 
-    # per catalog position error multiplier, and per catalog rms [Jy] (None = per source snr)
+    # per catalog position error multiplier, per catalog rms [Jy] (None = per source snr), and per catalog flux error multiplier
     if e_loc_scale is None: e_loc_scale = [1] * len(freq)
     if rms is None: rms = [None] * len(freq)
+    if e_flux_scale is None: e_flux_scale = [1] * len(freq)
 
-    for f, s, es, r in zip(freq, scale, e_loc_scale, rms):
+    for f, s, es, r, efs in zip(freq, scale, e_loc_scale, rms, e_flux_scale):
         t = Table()
 
         # predict the flux at the other given frequencies, given the reference freq and flux
@@ -57,6 +58,7 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
         peak_flux = (predict_flux(f, ref_freq, ref_flux, alpha, q)) / s
         if r is None: e_peak_flux = peak_flux / rng.uniform(snr[0], snr[1], N) # flux_error [Jy] = flux [Jy] / SNR
         else:         e_peak_flux = np.full(N, r)                              # flux_error [Jy] = catalog rms
+        e_peak_flux *= efs # a larger flux error lowers the snr, and increases the noise added below
 
         # add some noise onto peak_flux to simulate errors
         peak_flux += rng.normal(0, e_peak_flux)
@@ -111,7 +113,10 @@ if __name__ == "__main__":
     generate_source_population(f"N{N}", N=N, tag='lowanchor', freq=[10, 50, 150, 750, 1400, 3000], scale=[1.3, 1, 1, 1, 1, 1])
 
     # two close catalogs (LOFAR-like at 144 MHz, TGSS-like at 147 MHz with large position errors)
-    generate_source_population(f"N{N}", N=N, tag='close', freq=[144, 147, 750, 1400], scale=[1.3, 0.9, 1, 1.1], e_loc_scale=[0.5, 8, 1, 1], jitter=True)
+    generate_source_population(f"N{N}", N=N, tag='close', freq=[144, 147, 325, 750, 1400, 3000], scale=[1.3, 0.9, 1, 1, 1.1, 1], e_loc_scale=[0.5, 8, 1, 1, 1, 1], jitter=True)
+
+    # same, but the TGSS-like catalog also has 10x larger flux errors (lower snr, more noise)
+    generate_source_population(f"N{N}", N=N, tag='closenoisy', freq=[144, 147, 325, 750, 1400, 3000], scale=[1.3, 0.9, 1, 1, 1.1, 1], e_loc_scale=[0.5, 8, 1, 1, 1, 1], e_flux_scale=[1, 10, 1, 1, 1, 1], jitter=True)
 
     # few sources, flux-limited, with many catalogs
     for n in [100, 300, 500]:
@@ -120,7 +125,10 @@ if __name__ == "__main__":
     # mixed population: 15% flat-spectrum sources, mean spectral index not equal to the theory value
     generate_source_population(f"N{N}", N=N, tag='mixed', freq=frequencies, scale=scales, spx=[-0.75, 0.2], flat_frac=0.15)
 
-    # one reference catalog (150 MHz) is off by 1.5, but the solver is told it is correct
-    generate_source_population(f"N{N}", N=N, tag='inflated', freq=[100, 150, 750, 1400, 3000], scale=[1.3, 1.5, 1, 1, 1])
+    # anchor at 144 MHz, two reference catalogs (150 and 3000 MHz) are off by 1.5, the test tells the solver one of them is correct
+    generate_source_population(f"N{N}", N=N, tag='inflated', freq=[100, 144, 150, 300, 750, 1400, 3000], scale=[1, 1.3, 1.5, 1, 1, 1, 1.5])
+
+    # same, but with fewer references, such that the inflated reference is in most combinations
+    generate_source_population(f"N{N}", N=N, tag='inflatedfew', freq=[100, 144, 150, 3000], scale=[1, 1.3, 1.5, 1.5])
 
     print("Done")

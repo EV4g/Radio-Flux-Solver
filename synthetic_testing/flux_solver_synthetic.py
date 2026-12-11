@@ -95,6 +95,22 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
         if failed: outside_tolerance += 1
 
         print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
+
+        # for wrongly assumed reference scales, show the per-combination estimates, split by whether a wrong reference is included
+        bad = [j for j in range(len(cats.catalogs)) if j != k and assumed_scales[j] != true_scales[j]]
+        if bad:
+            per_combination = {True: [], False: []}
+            for combination, out in zip(all_combinations, outputs):
+                if out is None: continue
+                wf = calculate_correction_factor_weight(out, config)
+                f = (wf > 0) & (out["correction_factor"] > 0) & np.isfinite(out["correction_factor"])
+                if not f.any(): continue
+                _, cor, _ = biweight_location(out["spectral_index"][f], np.log10(out["correction_factor"][f]), out["spectral_curvature"][f], weights=wf[f])
+                per_combination[any(j in combination for j in bad)].append(10**cor)
+
+            bad_names = ", ".join(cats.catalogs[j].name for j in bad)
+            for with_bad, cors in per_combination.items():
+                if cors: print(f"    combinations {'with' if with_bad else 'without'} {bad_names}: {len(cors)}, correction factor range: {min(cors):.4f} - {max(cors):.4f}")
         if not mute: print("--------------------------------------------------------------------------")
 
     return outside_tolerance
@@ -136,6 +152,29 @@ constrained_config = Config(spectral_damping_factor = 5,
 debug = False
 minimal_terminal_output = True
 
+#### printing helpers, to keep the terminal output organised per group of tests
+def print_group(title):
+    print(colored(f"\n\n######## {title} ########", "blue", attrs=["bold"]))
+
+def print_subtest(title, tolerance):
+    # anything from 'EXPECTED TO FAIL' onwards is printed in red, such that known failures stand out
+    title, sep, expected = title.partition("EXPECTED TO FAIL")
+    print(colored(f"\n{title}", attrs=["bold"]) + colored(sep + expected, "red", attrs=["bold"]), colored(f"(tolerance: {(tolerance - 1) * 100:g}%)", "yellow"))
+
+def print_result(total_outside_tolerance, total_checks):
+    if total_outside_tolerance == 0:
+        print(colored(f"\n---- ALL PASS ({total_checks}/{total_checks}) ----", "green"))
+    else:
+        print(colored(f"\n---- {total_outside_tolerance}/{total_checks} OUTSIDE TOLERANCE ----", "red"))
+
+
+#############################################################################
+#### basic tests: c2 scale recovery, C2 and C3 correction factor fitting ####
+#############################################################################
+print_group("Basic recovery (all catalogs off-scale)")
+total_outside_tolerance = 0
+total_checks = 0
+
 for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats, constrained_cats],
                                                                     [normal_config, constrained_config], 
                                                                     [normal_tolerance, constrained_tolerance], 
@@ -143,14 +182,12 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
                                                                     [normal_tag, constrained_tag])):
 
     config.setup(mute=True)
-    total_outside_tolerance = 0
-    total_checks = 0
 
 
     #############################################
     #### check combined scale recovery in C2 ####
     #############################################
-    print(colored(f"\n\n######## Running test 'c2 scale recovery' on config: {tag} ########", "blue", attrs=["bold"]))
+    print_subtest(f"{tag}: c2 scale recovery", tolerance)
 
     cor_matrix    = np.zeros((len(config.catalogs), len(config.catalogs)))
     weight_matrix = np.zeros((len(config.catalogs), len(config.catalogs)))
@@ -197,7 +234,7 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
     ########################################################################################
     #### check if two catalogs can be extrapolated to the third for a correction factor ####
     ########################################################################################
-    print(colored(f"\n\n######## Running test 'C2 correction factor fitting' on config: {tag} ########", "blue", attrs=["bold"]))
+    print_subtest(f"{tag}: C2 correction factor fitting", tolerance)
 
     total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=3, mute=minimal_terminal_output)
     total_checks += len(cats.catalogs)
@@ -206,49 +243,59 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
     ###########################################################################################
     #### check if three catalogs can be extrapolated to the fourth for a correction factor ####
     ###########################################################################################
-    print(colored(f"\n\n######## Running test 'C3 correction factor fitting' on config: {tag} ########", "blue", attrs=["bold"]))
+    print_subtest(f"{tag}: C3 correction factor fitting", tolerance)
 
     total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=4, mute=minimal_terminal_output)
     total_checks += len(cats.catalogs)
 
-
-    # pass / fail
-    if total_outside_tolerance == 0:
-        print(colored("\n---- ALL PASS ----", "green"))
-    else:
-        print("Total outside tolerance:", colored(f"{total_outside_tolerance}/{total_checks}", "red"))
+print_result(total_outside_tolerance, total_checks)
 
 
 ################################################################################
 #### scenario tests: recover the off-scale anchor(s) with C2 and C3 fitting ####
 ################################################################################
-# (tag, N, tolerance, anchors to recover (None = all), extra options for check_correction_factor)
-scenarios = [("null",      20_000, 1.001, None, {}),
-             ("between",   20_000, 1.001, [2],  {}), # anchor at 400 MHz, in between the references
-             ("many",      20_000, 1.001, None, {}),
-             ("lowanchor", 20_000, 1.001, [0],  {}), # anchor at 10 MHz, outside of the references
-             ("close",     20_000, 1.001, None, {}), # 144 and 147 MHz, the latter with large position errors
-             ("small",     100,    1.01,  None, {}),
-             ("small",     300,    1.01,  None, {}),
-             ("small",     500,    1.01,  None, {}),
-             ("mixed",     20_000, 1.01,  None, {}),
-             ("mixed",     20_000, 1.01,  None, {"spectral_index_theory": -0.7}), # wrong theory value
-             ("inflated",  20_000, 1.001, [0],  {"assumed_scales": [1.3, 1, 1, 1, 1]}), # F150 is truly 1.5, EXPECTED TO FAIL for now
-             ]
+# {group title: [(tag, N, (C2 tolerance, C3 tolerance), anchors to recover (None = all), extra options for check_correction_factor, description)]}
+# C2 cannot fit the curvature, so it gets a looser tolerance than C3
+inflated_150  = [1, 1, 1, 1, 1, 1, 1.5] # F150 is truly 1.5, but the solver is told it is 1
+inflated_3000 = [1, 1, 1.5, 1, 1, 1, 1] # same for F3000, far away from the anchor (F144), so it should matter less
+scenario_groups = {
+    "Frequency coverage": [
+        ("null",        20_000, (1.005, 1.001), None, {}, "all scales 1"),
+        ("between",     20_000, (1.005, 1.001), [2],  {}, "anchor at 400 MHz, in between the references"),
+        ("many",        20_000, (1.005, 1.001), None, {}, "8 catalogs, 50 - 3000 MHz"),
+        ("lowanchor",   20_000, (1.005, 1.001), [0],  {}, "anchor at 10 MHz, outside of the references"),
+        ("close",       20_000, (1.005, 1.001), None, {}, "144 and 147 MHz, the latter with large position errors"),
+        ("closenoisy",  20_000, (1.005, 1.001), None, {}, "same, but 147 MHz also has 10x larger flux errors, EXPECTED TO FAIL for now (C3 F147, until error-based spectral fitting)"),
+        ],
+    "Source population": [
+        # few bright sources dominate, so C2 is biased by their curvature
+        ("small",       100,    (1.2,   1.01),  None, {}, "few sources, flux-limited"),
+        ("small",       300,    (1.2,   1.01),  None, {}, "few sources, flux-limited"),
+        ("small",       500,    (1.2,   1.01),  None, {}, "few sources, flux-limited"),
+        ("mixed",       20_000, (1.01,  1.01),  None, {}, "15% flat spectrum sources"),
+        ("mixed",       20_000, (1.01,  1.01),  None, {"spectral_index_theory": -0.7}, "15% flat spectrum sources, wrong theory value"),
+        ],
+    "Inflated reference catalog (anchor F144)": [
+        ("inflated",    20_000, (1.005, 1.001), [1],  {}, "control: all references at their true scale"),
+        ("inflated",    20_000, (1.005, 1.001), [1],  {"assumed_scales": inflated_150},  "F150 inflated"),
+        ("inflated",    20_000, (1.005, 1.001), [1],  {"assumed_scales": inflated_3000}, "F3000 inflated"),
+        ("inflatedfew", 20_000, (1.005, 1.001), [1],  {"assumed_scales": [1, 1, 1, 1.5]}, "F150 inflated, only 4 catalogs, EXPECTED TO FAIL for now"),
+        ("inflatedfew", 20_000, (1.005, 1.001), [1],  {"assumed_scales": [1, 1, 1.5, 1]}, "F3000 inflated, only 4 catalogs, far away so only a small effect"),
+        ],
+    }
 
-for tag, N, tolerance, anchors, options in scenarios:
-    cats, true_scales, tag = load_cats(tag, N=N)
+for group, scenarios in scenario_groups.items():
+    print_group(group)
     total_outside_tolerance = 0
     total_checks = 0
 
-    for combination_size in [3, 4]:
-        print(colored(f"\n\n######## Running test 'C{combination_size - 1} correction factor fitting' on config: {tag} (N={N}) {options} ########", "blue", attrs=["bold"]))
+    for tag, N, tolerances, anchors, options, description in scenarios:
+        cats, true_scales, tag = load_cats(tag, N=N)
 
-        total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=anchors, **options, mute=minimal_terminal_output)
-        total_checks += len(cats.catalogs) if anchors is None else len(anchors)
+        for combination_size, tolerance in zip([3, 4], tolerances):
+            print_subtest(f"{tag} (N={N}): C{combination_size - 1} correction factor fitting" + (f" - {description}" if description else ""), tolerance)
 
-    # pass / fail
-    if total_outside_tolerance == 0:
-        print(colored("\n---- ALL PASS ----", "green"))
-    else:
-        print("Total outside tolerance:", colored(f"{total_outside_tolerance}/{total_checks}", "red"))
+            total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=anchors, **options, mute=minimal_terminal_output)
+            total_checks += len(cats.catalogs) if anchors is None else len(anchors)
+
+    print_result(total_outside_tolerance, total_checks)
