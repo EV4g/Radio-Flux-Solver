@@ -4,6 +4,9 @@ from astropy.table import Table
 import astropy.units as u
 from functions import predict_flux
 from pathlib import Path
+from scipy.spatial import cKDTree
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 # This file is to create synthetic catalog data.
 # This data is used for testing, to ensure the solver remains accurate.
@@ -22,6 +25,7 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
                                              freq=[100, 150, 750, 1400],
                                              scale=[0.5, 1, 1.5, 1.2],
                                              e_loc_scale=None, flat_frac=0, jitter=False, rms=None, e_flux_scale=None,
+                                             resolution=None, rms_scatter=0, detection_sigma=5, offset=None, e_loc_snr=False,
                                              tag="",
                                              seed=seed):
     
@@ -49,34 +53,67 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
     if e_loc_scale is None: e_loc_scale = [1] * len(freq)
     if rms is None: rms = [None] * len(freq)
     if e_flux_scale is None: e_flux_scale = [1] * len(freq)
+    # per catalog resolution [arcsec] to allow for multiple low res sources to be blended
+    # into one larger source. e.g. LOFAR 6" vs TGSS 25"
+    if resolution is None: resolution = [None] * len(freq)
+    # per catalog astrometric offset [arcsec]
+    if offset is None: offset = [0] * len(freq)
 
-    for f, s, es, r, efs in zip(freq, scale, e_loc_scale, rms, e_flux_scale):
+    for f, s, es, r, efs, res, off in zip(freq, scale, e_loc_scale, rms, e_flux_scale, resolution, offset):
         t = Table()
+        cat_ra, cat_dec, cat_e_ra, cat_e_dec = ra, dec, e_ra * es, e_dec * es
 
         # predict the flux at the other given frequencies, given the reference freq and flux
         # divide by the scale, as we intend the solver to return that correction factor
         peak_flux = (predict_flux(f, ref_freq, ref_flux, alpha, q)) / s
-        if r is None: e_peak_flux = peak_flux / rng.uniform(snr[0], snr[1], N) # flux_error [Jy] = flux [Jy] / SNR
-        else:         e_peak_flux = np.full(N, r)                              # flux_error [Jy] = catalog rms
+
+        # optionally blend all sources closer than the resolution into one source
+        # flux gets summed, and position is flux-weighted average of them all.
+        if res is not None:
+            pairs = cKDTree(np.c_[ra * np.cos(np.deg2rad(dec)), dec] * 3600).query_pairs(res, output_type="ndarray")
+            _, group = connected_components(coo_matrix((np.ones(len(pairs)), pairs.T), shape=(N, N)))
+            order = np.lexsort((-peak_flux, group))
+            brightest = order[np.unique(group[order], return_index=True)[1]] # brightest source per group
+            cat_ra    = np.bincount(group, peak_flux * ra)  / np.bincount(group, peak_flux)
+            cat_dec   = np.bincount(group, peak_flux * dec) / np.bincount(group, peak_flux)
+            cat_e_ra  = np.maximum(cat_e_ra[brightest],  res / 25 / 3600)
+            cat_e_dec = np.maximum(cat_e_dec[brightest], res / 25 / 3600)
+            peak_flux = np.bincount(group, peak_flux)
+        M = len(peak_flux)
+
+        if r is None and e_loc_snr: e_peak_flux = peak_flux / rng.uniform(*np.sqrt(snr), M)**2 # uniform in sqrt(SNR): more low snr sources
+        elif r is None: e_peak_flux = peak_flux / rng.uniform(snr[0], snr[1], M) # flux_error [Jy] = flux [Jy] / SNR
+        else:         e_peak_flux = np.full(M, r)                              # flux_error [Jy] = catalog rms
+        if r is not None and rms_scatter > 0: e_peak_flux *= np.exp(rng.normal(0, rms_scatter, M)) # local noise, e.g. near artefacts
         e_peak_flux *= efs # a larger flux error lowers the snr, and increases the noise added below
+
+        # optionally make the position error depend on the snr
+        # min(0.5 * FWHM / SNR, ~0.25")
+        if e_loc_snr:
+            floor = 0.25 + rng.exponential(0.05, M)
+            cat_e_ra = cat_e_dec = np.hypot(0.5 * (res or 6) * e_peak_flux / peak_flux, floor) / 3600
 
         # add some noise onto peak_flux to simulate errors
         peak_flux += rng.normal(0, e_peak_flux)
 
         # optionally scatter the positions within their errors, such that matching is not perfect
-        cat_ra, cat_dec = ra, dec
         if jitter:
-            cat_ra  = ra  + rng.normal(0, e_ra * es) / np.cos(np.deg2rad(dec))
-            cat_dec = dec + rng.normal(0, e_dec * es)
+            cat_ra  = cat_ra  + rng.normal(0, cat_e_ra) / np.cos(np.deg2rad(cat_dec))
+            cat_dec = cat_dec + rng.normal(0, cat_e_dec)
 
-        # for a catalog rms, only keep the sources above 5 sigma (flux-limited)
-        keep = np.ones(N, dtype=bool) if r is None else peak_flux > 5 * r
+        # optionally offset the whole catalog along the diagonal
+        if off:
+            cat_ra  = cat_ra  + off / np.sqrt(2) / 3600 / np.cos(np.deg2rad(cat_dec))
+            cat_dec = cat_dec + off / np.sqrt(2) / 3600
+
+        # for a catalog rms, only keep the sources above the detection limit (flux-limited)
+        keep = np.ones(M, dtype=bool) if r is None else peak_flux > detection_sigma * e_peak_flux
 
         # adhere to ['ra', 'dec', 'e_ra', 'e_dec', 'flux_jy', 'e_flux_jy']
         t["ra"] = cat_ra[keep] * u.deg
         t["dec"] = cat_dec[keep] * u.deg
-        t["e_ra"] = e_ra[keep] * es * u.deg
-        t["e_dec"] = e_dec[keep] * es * u.deg
+        t["e_ra"] = cat_e_ra[keep] * u.deg
+        t["e_dec"] = cat_e_dec[keep] * u.deg
         t["flux_jy"] = peak_flux[keep] * u.Jy
         t["e_flux_jy"] = e_peak_flux[keep] * u.Jy
 
@@ -130,5 +167,20 @@ if __name__ == "__main__":
 
     # same, but with fewer references, such that the inflated reference is in most combinations
     generate_source_population(f"N{N}", N=N, tag='inflatedfew', freq=[100, 144, 150, 3000], scale=[1, 1.3, 1.5, 1.5])
+
+    # resolution blending
+    # one low resolution reference (25" and 45"), next to the anchor (F150) or far away (F3000)
+    # locations chosen such to keep a ~LoTSS-like source density, for accurate blending
+    blend_freqs = [100, 144, 150, 325, 750, 1400, 3000]
+    for res, r in [(25, 3e-3), (45, 10e-3)]:
+        for where, i in [("near", 2), ("far", 6)]:
+            generate_source_population(f"N{N}", N=N, tag=f'blend{res}{where}', loc=[[150, 156], [30, 35]], freq=blend_freqs, scale=[1, 1.3, 1, 1, 1, 1, 1],
+                                       resolution=[res if j == i else None for j in range(7)], rms=[r if j == i else None for j in range(7)],
+                                       rms_scatter=0.5, detection_sigma=7, jitter=True)
+
+    # astrometric offset of the anchor (F144) by 1, 2 and 3", with flux-independent or snr-dependent position errors
+    for off in [1, 2, 3]:
+        generate_source_population(f"N{N}", N=N, tag=f'offset{off}',    freq=[50, 144, 325, 1400, 3000], scale=[1, 1.3, 1, 1, 1], offset=[0, off, 0, 0, 0], jitter=True)
+        generate_source_population(f"N{N}", N=N, tag=f'offset{off}snr', freq=[50, 144, 325, 1400, 3000], scale=[1, 1.3, 1, 1, 1], offset=[0, off, 0, 0, 0], jitter=True, e_loc_snr=True)
 
     print("Done")

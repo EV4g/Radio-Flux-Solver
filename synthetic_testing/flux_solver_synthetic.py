@@ -39,8 +39,9 @@ def check_tolerance(config, scales, true_scales, tolerance, output=True):
 
     return outside_tolerance
 
-def check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=None, assumed_scales=None, spectral_index_theory=-0.8, mute=False):
+def check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=None, assumed_scales=None, spectral_index_theory=-0.8, nsigma=2, split=None, mute=False):
     # anchors: indices of the catalogs to recover (default all), assumed_scales: scales the references are loaded at (default true)
+    # split: catalog indices to show the per-combination estimates for (default the wrongly assumed references)
     if anchors is None: anchors = range(len(cats.catalogs))
     if assumed_scales is None: assumed_scales = true_scales
 
@@ -53,7 +54,7 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
         config = Config(spectral_damping_factor = 5,
                         spectral_index_theory = spectral_index_theory,
                         snr_lower_limit = 7,
-                        nsigma = 2,
+                        nsigma = nsigma,
                         minimum_points = 10,
                         crowd_radius_arc = None,
                         minimum_frequency_spacing = 0,
@@ -79,6 +80,11 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
             else:
                 if not mute: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", "Matches:", colored("None", "yellow"))
 
+        if not output_table:
+            print(f"Catalog {config.anchor_catalog.name:9} no matches in any combination", colored("FAIL", "red"))
+            outside_tolerance += 1
+            continue
+
         results = vstack(output_table)
         tot_wf = calculate_correction_factor_weight(results, config)
 
@@ -94,10 +100,10 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
         failed = diff > np.log(tolerance)
         if failed: outside_tolerance += 1
 
-        print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
+        print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%, matches: {len(results)}", colored("FAIL", "red") if failed else colored("PASS", "green"))
 
         # for wrongly assumed reference scales, show the per-combination estimates, split by whether a wrong reference is included
-        bad = [j for j in range(len(cats.catalogs)) if j != k and assumed_scales[j] != true_scales[j]]
+        bad = split if split is not None else [j for j in range(len(cats.catalogs)) if j != k and assumed_scales[j] != true_scales[j]]
         if bad:
             per_combination = {True: [], False: []}
             for combination, out in zip(all_combinations, outputs):
@@ -281,6 +287,19 @@ scenario_groups = {
         ("inflated",    20_000, (1.005, 1.001), [1],  {"assumed_scales": inflated_3000}, "F3000 inflated"),
         ("inflatedfew", 20_000, (1.005, 1.001), [1],  {"assumed_scales": [1, 1, 1, 1.5]}, "F150 inflated, only 4 catalogs, EXPECTED TO FAIL for now"),
         ("inflatedfew", 20_000, (1.005, 1.001), [1],  {"assumed_scales": [1, 1, 1.5, 1]}, "F3000 inflated, only 4 catalogs, far away so only a small effect"),
+        ],
+    # one low resolution reference (flux-limited), on a LoTSS-like source density
+    "Resolution blending (anchor F144)": [
+        ("blend25near", 20_000, (1.01, 1.01), [1], {"split": [2]}, "F150 at 25\" (WENSS-like)"),
+        ("blend45near", 20_000, (1.01, 1.01), [1], {"split": [2]}, "F150 at 45\" (GLEAM-like)"),
+        ("blend25far",  20_000, (1.01, 1.01), [1], {"split": [6]}, "F3000 at 25\""),
+        ("blend45far",  20_000, (1.01, 1.01), [1], {"split": [6]}, "F3000 at 45\""),
+        ],
+    # the anchor is offset, matched with the normal (3) and a wider (5) nsigma
+    # with snr-dependent position errors matching breaks down once the offset exceeds nsigma * 0.4"
+    "Astrometric offset (anchor F144)": [
+        (f"offset{off}{snr}", 20_000, (1.005, 1.001), [1], {"nsigma": nsigma}, f"{off}\" offset, nsigma={nsigma}, {'snr-dependent' if snr else 'flux-independent'} position errors" + (", EXPECTED TO FAIL for now (until offsets are solved)" if snr and off / 0.4 > nsigma else ""))
+        for off in [1, 2, 3] for snr in ["", "snr"] for nsigma in [3, 5]
         ],
     }
 
