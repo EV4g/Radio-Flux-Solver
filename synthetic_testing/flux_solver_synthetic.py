@@ -1,18 +1,19 @@
 import numpy as np
 #import matplotlib.pyplot as plt
 from functions import get_combinations, solve_flux_scales
-from functions import compute_flux_correction_factor, calculate_correction_factor_weight, calculate_1d_peak
+from functions import compute_flux_correction_factor, calculate_correction_factor_weight, calculate_1d_peak, biweight_location
 from catalog_manager import Catalog, Config, Catalog_set
 from joblib import Parallel, delayed
 from termcolor import colored
 from astropy.io import fits
+from astropy.table import vstack
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent / "synthetic_data"
 
 # helper for loading cats
 def load_cats(tag=None, N=100_000):
-    if tag is None: return
+    if tag is None: raise ValueError("Specify the tag")
     
     cats, true_scales = [], []
     for p in sorted(DATA_DIR.glob(f"N{N}_*_{tag}.fits"), key=lambda p: fits.getheader(p, 1)["FREQ"]):
@@ -22,6 +23,77 @@ def load_cats(tag=None, N=100_000):
 
     return Catalog_set(cats), true_scales, tag
 
+def check_tolerance(config, scales, true_scales, tolerance, output=True):
+    outside_tolerance = 0
+    for (scale, true_scale, cat) in zip(scales / scales[config.catalogs.index(config.anchor_catalog)], true_scales, config.catalogs):
+    
+        # check for outside of tolerance or not
+        diff = abs(np.log(scale / true_scale))
+        failed = diff > np.log(tolerance)
+    
+        if failed: 
+            outside_tolerance += 1
+    
+        if output: 
+            print(f"Catalog {cat.name:9} scale: {scale:.4f}, true scale: {true_scale:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
+
+    return outside_tolerance
+
+def check_correction_factor(cats, true_scales, tolerance, combination_size):
+    outside_tolerance = 0
+    for k in range(len(cats.catalogs)):
+
+        # all catalogs are set to their true scale, except the anchor, which should be recovered
+        local_cats = Catalog_set([Catalog(str(cat.path), cat.freq, cat.name, scale=1 if j == k else true_scales[j]) for j, cat in enumerate(cats.catalogs)])
+
+        config = Config(spectral_damping_factor = 5,
+                        spectral_index_theory = -0.8,
+                        snr_lower_limit = 7,
+                        nsigma = 2,
+                        minimum_points = 10,
+                        crowd_radius_arc = None,
+                        minimum_frequency_spacing = 0,
+                        catalogs = local_cats.catalogs,
+                        reference_file = None,
+                        anchor_catalog = local_cats.catalogs[k],
+                        fitting_order = combination_size - 1,
+                        )
+        config.setup(mute=True)
+
+        all_combinations = get_combinations(config.catalogs, size=combination_size, required_index=config.anchor_catalog_index, minimum_spacing=config.minimum_frequency_spacing)
+        output_width = len(str(len(all_combinations)))
+
+        outputs = Parallel(n_jobs=-1, backend='threading')(delayed(compute_flux_correction_factor)([config.catalogs[j] for j in combo], config) for combo in all_combinations)
+
+        output_table = []
+        for i, (combination, out) in enumerate(zip(all_combinations, outputs)):
+            combo_cats = [config.catalogs[j] for j in combination]
+
+            if out is not None:
+                print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", f"Matches: {len(out)}")
+                output_table.append(out)
+            else:
+                print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", "Matches:", colored("None", "yellow"))
+
+        results = vstack(output_table)
+        tot_wf = calculate_correction_factor_weight(results, config)
+
+        filter = (tot_wf > 0) & (results["correction_factor"] > 0) & np.isfinite(results["correction_factor"])
+        tot_wf = tot_wf[filter]
+        results = results[filter]
+
+        _, mcor, _ = biweight_location(results["spectral_index"], np.log10(results["correction_factor"]), results["spectral_curvature"], weights=tot_wf)
+        mcor = 10**mcor
+
+        # check for outside of tolerance or not
+        diff = abs(np.log(mcor / true_scales[k]))
+        failed = diff > np.log(tolerance)
+        if failed: outside_tolerance += 1
+
+        print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
+        print("--------------------------------------------------------------------------")
+
+    return outside_tolerance
 
 #### loading the catalogs
 normal_cats,      normal_true_scales,      normal_tag = load_cats("normal", N=100_000)
@@ -59,13 +131,15 @@ constrained_config = Config(spectral_damping_factor = 5,
 #### Parameters
 debug = False
 
-for v, (config, tolerance, true_scales, tag) in enumerate(zip([normal_config, constrained_config], 
-                                                              [normal_tolerance, constrained_tolerance], 
-                                                              [normal_true_scales, constrained_true_scales],
-                                                              [normal_tag, constrained_tag])):
+for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats, constrained_cats],
+                                                                    [normal_config, constrained_config], 
+                                                                    [normal_tolerance, constrained_tolerance], 
+                                                                    [normal_true_scales, constrained_true_scales],
+                                                                    [normal_tag, constrained_tag])):
 
     config.setup(mute=True)
     total_outside_tolerance = 0
+    total_checks = 0
 
 
     #############################################
@@ -110,20 +184,9 @@ for v, (config, tolerance, true_scales, tag) in enumerate(zip([normal_config, co
     scales = solve_flux_scales(cor_matrix, weight_matrix, normalize=True)
     
     print("--------------------------------------------------------------------------")
-    for i, (scale, cat) in enumerate(zip(scales / scales[config.catalogs.index(config.anchor_catalog)], config.catalogs)):
-        print(f"Catalog {cat.name:9} should be multiplied by {scale:.4f}, to get {cat.scale * scale:.4f}", colored("baseline", "yellow") if i == config.catalogs.index(config.anchor_catalog) else "")
+    total_outside_tolerance += check_tolerance(config, scales, true_scales, tolerance, output=True)
+    total_checks += len(config.catalogs)
     
-    print("--------------------------------------------------------------------------")
-
-    for i, (scale, cat) in enumerate(zip(scales / scales[config.catalogs.index(config.anchor_catalog)], config.catalogs)):
-    
-        # check for outside of tolerance or not
-        diff = abs(np.log(scale / true_scales[i]))
-        outside_tolerance = diff > np.log(tolerance)
-        if outside_tolerance: total_outside_tolerance += 1
-    
-        print(f"Catalog {cat.name:9} scale: {scale:.4f}, true scale: {true_scales[i]:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if outside_tolerance else colored("PASS", "green"))
-
 
 
     ########################################################################################
@@ -131,20 +194,21 @@ for v, (config, tolerance, true_scales, tag) in enumerate(zip([normal_config, co
     ########################################################################################
     print(colored(f"\n\n######## Running test 'C2 correction factor fitting' on config: {tag} ########", "blue", attrs=["bold"]))
 
+    total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=3)
+    total_checks += len(cats.catalogs)
+
 
     ###########################################################################################
     #### check if three catalogs can be extrapolated to the fourth for a correction factor ####
     ###########################################################################################
     print(colored(f"\n\n######## Running test 'C3 correction factor fitting' on config: {tag} ########", "blue", attrs=["bold"]))
 
+    total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=4)
+    total_checks += len(cats.catalogs)
 
 
-    
-
-
-    
     # pass / fail
     if total_outside_tolerance == 0:
         print(colored("\n---- ALL PASS ----", "green"))
     else:
-        print("Total outside tolerance:", colored(f"{total_outside_tolerance}/{len(config.catalogs)}", "red"))
+        print("Total outside tolerance:", colored(f"{total_outside_tolerance}/{total_checks}", "red"))
