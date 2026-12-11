@@ -39,15 +39,19 @@ def check_tolerance(config, scales, true_scales, tolerance, output=True):
 
     return outside_tolerance
 
-def check_correction_factor(cats, true_scales, tolerance, combination_size):
-    outside_tolerance = 0
-    for k in range(len(cats.catalogs)):
+def check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=None, assumed_scales=None, spectral_index_theory=-0.8, mute=False):
+    # anchors: indices of the catalogs to recover (default all), assumed_scales: scales the references are loaded at (default true)
+    if anchors is None: anchors = range(len(cats.catalogs))
+    if assumed_scales is None: assumed_scales = true_scales
 
-        # all catalogs are set to their true scale, except the anchor, which should be recovered
-        local_cats = Catalog_set([Catalog(str(cat.path), cat.freq, cat.name, scale=1 if j == k else true_scales[j]) for j, cat in enumerate(cats.catalogs)])
+    outside_tolerance = 0
+    for k in anchors:
+
+        # all catalogs are set to their (assumed) scale, except the anchor, which should be recovered
+        local_cats = Catalog_set([Catalog(str(cat.path), cat.freq, cat.name, scale=1 if j == k else assumed_scales[j]) for j, cat in enumerate(cats.catalogs)])
 
         config = Config(spectral_damping_factor = 5,
-                        spectral_index_theory = -0.8,
+                        spectral_index_theory = spectral_index_theory,
                         snr_lower_limit = 7,
                         nsigma = 2,
                         minimum_points = 10,
@@ -70,10 +74,10 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size):
             combo_cats = [config.catalogs[j] for j in combination]
 
             if out is not None:
-                print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", f"Matches: {len(out)}")
+                if not mute: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", f"Matches: {len(out)}")
                 output_table.append(out)
             else:
-                print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", "Matches:", colored("None", "yellow"))
+                if not mute: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", "Matches:", colored("None", "yellow"))
 
         results = vstack(output_table)
         tot_wf = calculate_correction_factor_weight(results, config)
@@ -206,6 +210,41 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
     total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=4)
     total_checks += len(cats.catalogs)
 
+
+    # pass / fail
+    if total_outside_tolerance == 0:
+        print(colored("\n---- ALL PASS ----", "green"))
+    else:
+        print("Total outside tolerance:", colored(f"{total_outside_tolerance}/{total_checks}", "red"))
+
+
+################################################################################
+#### scenario tests: recover the off-scale anchor(s) with C2 and C3 fitting ####
+################################################################################
+# (tag, N, tolerance, anchors to recover (None = all), extra options for check_correction_factor)
+scenarios = [("null",      20_000, 1.001, None, {}),
+             ("between",   20_000, 1.001, [2],  {}), # anchor at 400 MHz, in between the references
+             ("many",      20_000, 1.001, None, {}),
+             ("lowanchor", 20_000, 1.001, [0],  {}), # anchor at 10 MHz, outside of the references
+             ("close",     20_000, 1.001, None, {}), # 144 and 147 MHz, the latter with large position errors
+             ("small",     100,    1.01,  None, {}),
+             ("small",     300,    1.01,  None, {}),
+             ("small",     500,    1.01,  None, {}),
+             ("mixed",     20_000, 1.01,  None, {}),
+             ("mixed",     20_000, 1.01,  None, {"spectral_index_theory": -0.7}), # wrong theory value
+             ("inflated",  20_000, 1.001, [0],  {"assumed_scales": [1.3, 1, 1, 1, 1]}), # F150 is truly 1.5, EXPECTED TO FAIL for now
+             ]
+
+for tag, N, tolerance, anchors, options in scenarios:
+    cats, true_scales, tag = load_cats(tag, N=N)
+    total_outside_tolerance = 0
+    total_checks = 0
+
+    for combination_size in [3, 4]:
+        print(colored(f"\n\n######## Running test 'C{combination_size - 1} correction factor fitting' on config: {tag} (N={N}) {options} ########", "blue", attrs=["bold"]))
+
+        total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=anchors, **options, mute=True)
+        total_checks += len(cats.catalogs) if anchors is None else len(anchors)
 
     # pass / fail
     if total_outside_tolerance == 0:

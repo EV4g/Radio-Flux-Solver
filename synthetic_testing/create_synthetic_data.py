@@ -21,6 +21,7 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
                                              ref_freq=144,
                                              freq=[100, 150, 750, 1400],
                                              scale=[0.5, 1, 1.5, 1.2],
+                                             e_loc_scale=None, flat_frac=0, jitter=False, rms=None,
                                              tag="",
                                              seed=seed):
     
@@ -38,26 +39,44 @@ def generate_source_population(name, N=1000, loc=[[150,151], [30,31]], e_loc=[0.
     # spectral index, spectral curvature
     alpha = rng.normal(*spx, N)
     q     = rng.uniform(*curv, N)
-    
 
-    for f, s in zip(freq, scale):
+    # optionally replace a fraction of the sources with flat-spectrum sources
+    if flat_frac > 0:
+        flat = rng.random(N) < flat_frac
+        alpha[flat] = rng.normal(0, spx[1], flat.sum())
+
+    # per catalog position error multiplier, and per catalog rms [Jy] (None = per source snr)
+    if e_loc_scale is None: e_loc_scale = [1] * len(freq)
+    if rms is None: rms = [None] * len(freq)
+
+    for f, s, es, r in zip(freq, scale, e_loc_scale, rms):
         t = Table()
 
         # predict the flux at the other given frequencies, given the reference freq and flux
         # divide by the scale, as we intend the solver to return that correction factor
         peak_flux = (predict_flux(f, ref_freq, ref_flux, alpha, q)) / s
-        e_peak_flux = peak_flux / rng.uniform(snr[0], snr[1], N) # flux_error [Jy] = flux [Jy] / SNR
+        if r is None: e_peak_flux = peak_flux / rng.uniform(snr[0], snr[1], N) # flux_error [Jy] = flux [Jy] / SNR
+        else:         e_peak_flux = np.full(N, r)                              # flux_error [Jy] = catalog rms
 
         # add some noise onto peak_flux to simulate errors
         peak_flux += rng.normal(0, e_peak_flux)
 
+        # optionally scatter the positions within their errors, such that matching is not perfect
+        cat_ra, cat_dec = ra, dec
+        if jitter:
+            cat_ra  = ra  + rng.normal(0, e_ra * es) / np.cos(np.deg2rad(dec))
+            cat_dec = dec + rng.normal(0, e_dec * es)
+
+        # for a catalog rms, only keep the sources above 5 sigma (flux-limited)
+        keep = np.ones(N, dtype=bool) if r is None else peak_flux > 5 * r
+
         # adhere to ['ra', 'dec', 'e_ra', 'e_dec', 'flux_jy', 'e_flux_jy']
-        t["ra"] = ra * u.deg
-        t["dec"] = dec * u.deg
-        t["e_ra"] = e_ra * u.deg
-        t["e_dec"] = e_dec * u.deg
-        t["flux_jy"] = peak_flux * u.Jy
-        t["e_flux_jy"] = e_peak_flux * u.Jy
+        t["ra"] = cat_ra[keep] * u.deg
+        t["dec"] = cat_dec[keep] * u.deg
+        t["e_ra"] = e_ra[keep] * es * u.deg
+        t["e_dec"] = e_dec[keep] * es * u.deg
+        t["flux_jy"] = peak_flux[keep] * u.Jy
+        t["e_flux_jy"] = e_peak_flux[keep] * u.Jy
 
         # set some meta-parameters, such that we can check later
         t.meta["SCALE"] = s
@@ -73,5 +92,35 @@ if __name__ == "__main__":
 
     # one with more realistic data
     generate_source_population(f"N{pop_size}", N=pop_size, tag='normal', freq=frequencies, scale=scales)
+
+    # scenario datasets, smaller to limit the repository size
+    many_freqs  = [50, 74, 120, 150, 325, 610, 1400, 3000]
+    many_scales = [1, 0.9, 1.1, 1.3, 1, 1.2, 0.8, 1]
+    N = 20_000
+
+    # all scales 1, every correction factor should be 1
+    generate_source_population(f"N{N}", N=N, tag='null', freq=frequencies, scale=[1, 1, 1, 1])
+
+    # anchor (400 MHz) in between the reference catalogs
+    generate_source_population(f"N{N}", N=N, tag='between', freq=[50, 150, 400, 1400, 3000], scale=[1, 1, 1.3, 1, 1])
+
+    # many catalogs
+    generate_source_population(f"N{N}", N=N, tag='many', freq=many_freqs, scale=many_scales)
+
+    # anchor at 10 MHz, outside of the reference coverage
+    generate_source_population(f"N{N}", N=N, tag='lowanchor', freq=[10, 50, 150, 750, 1400, 3000], scale=[1.3, 1, 1, 1, 1, 1])
+
+    # two close catalogs (LOFAR-like at 144 MHz, TGSS-like at 147 MHz with large position errors)
+    generate_source_population(f"N{N}", N=N, tag='close', freq=[144, 147, 750, 1400], scale=[1.3, 0.9, 1, 1.1], e_loc_scale=[0.5, 8, 1, 1], jitter=True)
+
+    # few sources, flux-limited, with many catalogs
+    for n in [100, 300, 500]:
+        generate_source_population(f"N{n}", N=n, tag='small', freq=many_freqs, scale=many_scales, rms=[1e-3] * len(many_freqs), jitter=True)
+
+    # mixed population: 15% flat-spectrum sources, mean spectral index not equal to the theory value
+    generate_source_population(f"N{N}", N=N, tag='mixed', freq=frequencies, scale=scales, spx=[-0.75, 0.2], flat_frac=0.15)
+
+    # one reference catalog (150 MHz) is off by 1.5, but the solver is told it is correct
+    generate_source_population(f"N{N}", N=N, tag='inflated', freq=[100, 150, 750, 1400, 3000], scale=[1.3, 1.5, 1, 1, 1])
 
     print("Done")

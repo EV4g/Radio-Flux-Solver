@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# prevent .fits test files from being picked up as code in the diff.
+*.fits binary
+*.fits linguist-generated
