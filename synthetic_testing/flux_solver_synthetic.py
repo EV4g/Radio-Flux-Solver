@@ -95,7 +95,7 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
         if failed: outside_tolerance += 1
 
         print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
-        print("--------------------------------------------------------------------------")
+        if not mute: print("--------------------------------------------------------------------------")
 
     return outside_tolerance
 
@@ -134,6 +134,7 @@ constrained_config = Config(spectral_damping_factor = 5,
 
 #### Parameters
 debug = False
+minimal_terminal_output = True
 
 for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats, constrained_cats],
                                                                     [normal_config, constrained_config], 
@@ -165,7 +166,7 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
         if out is not None:
             output = out
     
-            print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]", f"Matches: {len(output)}")
+            if not minimal_terminal_output: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]", f"Matches: {len(output)}")
     
             tot_wf = calculate_correction_factor_weight(output, config)
     
@@ -182,12 +183,12 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
             weight_matrix[y, x] = np.sum(tot_wf)
             weight_matrix[x, y] = np.sum(tot_wf)
         else:
-            print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]", "Matches:", colored("None", "yellow"))
+            if not minimal_terminal_output: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]", "Matches:", colored("None", "yellow"))
     
     
     scales = solve_flux_scales(cor_matrix, weight_matrix, normalize=True)
     
-    print("--------------------------------------------------------------------------")
+    if not minimal_terminal_output: print("--------------------------------------------------------------------------")
     total_outside_tolerance += check_tolerance(config, scales, true_scales, tolerance, output=True)
     total_checks += len(config.catalogs)
     
@@ -198,7 +199,7 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
     ########################################################################################
     print(colored(f"\n\n######## Running test 'C2 correction factor fitting' on config: {tag} ########", "blue", attrs=["bold"]))
 
-    total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=3)
+    total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=3, mute=minimal_terminal_output)
     total_checks += len(cats.catalogs)
 
 
@@ -207,7 +208,7 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
     ###########################################################################################
     print(colored(f"\n\n######## Running test 'C3 correction factor fitting' on config: {tag} ########", "blue", attrs=["bold"]))
 
-    total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=4)
+    total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size=4, mute=minimal_terminal_output)
     total_checks += len(cats.catalogs)
 
 
@@ -243,7 +244,7 @@ for tag, N, tolerance, anchors, options in scenarios:
     for combination_size in [3, 4]:
         print(colored(f"\n\n######## Running test 'C{combination_size - 1} correction factor fitting' on config: {tag} (N={N}) {options} ########", "blue", attrs=["bold"]))
 
-        total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=anchors, **options, mute=True)
+        total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=anchors, **options, mute=minimal_terminal_output)
         total_checks += len(cats.catalogs) if anchors is None else len(anchors)
 
     # pass / fail
