@@ -11,31 +11,80 @@ from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent / "synthetic_data"
 
-# helper for loading cats
-def load_cats(tag=None, N=100_000):
-    if tag is None: raise ValueError("Specify the tag")
-    
+#### Parameters
+minimal_terminal_output = True
+
+# helper for loading cats, sorted by frequency
+def load_cats(tag, N=100_000):
     cats, true_scales = [], []
     for p in sorted(DATA_DIR.glob(f"N{N}_*_{tag}.fits"), key=lambda p: fits.getheader(p, 1)["FREQ"]):
         hdr = fits.getheader(p, 1)
         cats.append(Catalog(str(p), hdr["FREQ"] * 1e6, f"F{hdr['FREQ']}", scale=1))
         true_scales.append(hdr["SCALE"])
 
-    return Catalog_set(cats), true_scales, tag
+    # no files would give zero checks ('ALL PASS'), and a stale file at the same frequency could silently replace a catalog
+    if not cats: raise FileNotFoundError(f"No catalogs found for N{N}_*_{tag}.fits, run create_synthetic_data.py")
+    if len({cat.name for cat in cats}) != len(cats): raise ValueError(f"Duplicate frequencies for N{N}_*_{tag}.fits, remove the stale files")
 
-def check_tolerance(config, scales, true_scales, tolerance, output=True):
+    return Catalog_set(cats), true_scales
+
+# solver settings shared by all tests
+def make_config(catalogs, anchor_catalog, spectral_index_theory=-0.8, nsigma=2, fitting_order=1):
+    return Config(spectral_damping_factor   = 5,
+                  spectral_index_theory     = spectral_index_theory,
+                  snr_lower_limit           = 7,
+                  nsigma                    = nsigma,
+                  minimum_points            = 10,
+                  crowd_radius_arc          = None,
+                  minimum_frequency_spacing = 0,
+                  catalogs                  = catalogs,
+                  reference_file            = None,
+                  anchor_catalog            = anchor_catalog,
+                  fitting_order             = fitting_order,
+                  )
+
+# weighted (biweight) correction factor of a set of results, as in flux_calibrator_cli.py
+def combined_correction_factor(results, config):
+    tot_wf = calculate_correction_factor_weight(results, config)
+    filter = (tot_wf > 0) & (results["correction_factor"] > 0) & np.isfinite(results["correction_factor"])
+
+    # nan if nothing is left
+    _, mcor, _ = biweight_location(results["spectral_index"][filter], np.log10(results["correction_factor"][filter]), results["spectral_curvature"][filter], weights=tot_wf[filter])
+    return 10**mcor, filter.sum()
+
+# a nan scale (e.g. nothing matched) also counts as outside of tolerance
+def compare_scale(scale, true_scale, tolerance):
+    diff = abs(np.log(scale / true_scale))
+    return not diff <= np.log(tolerance), diff
+
+#### printing helpers, to keep the terminal output organised per group of tests
+def print_group(title):
+    print(colored(f"\n\n######## {title} ########", "blue", attrs=["bold"]))
+
+def print_subtest(title, tolerance):
+    # anything from 'EXPECTED TO FAIL' onwards is printed in red, such that known failures stand out
+    title, sep, expected = title.partition("EXPECTED TO FAIL")
+    print(colored(f"\n{title}", attrs=["bold"]) + colored(sep + expected, "red", attrs=["bold"]), colored(f"(tolerance: {(tolerance - 1) * 100:g}%)", "yellow"))
+
+def print_progress(config, all_combinations, outputs):
+    output_width = len(str(len(all_combinations)))
+    for i, (combination, out) in enumerate(zip(all_combinations, outputs)):
+        print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{config.catalogs[j].name:9}' for j in combination)}]", "Matches:", len(out) if out is not None else colored("None", "yellow"))
+    print("--------------------------------------------------------------------------")
+
+def print_result(total_outside_tolerance, total_checks):
+    if total_outside_tolerance == 0:
+        print(colored(f"\n---- ALL PASS ({total_checks}/{total_checks}) ----", "green"))
+    else:
+        print(colored(f"\n---- {total_outside_tolerance}/{total_checks} OUTSIDE TOLERANCE ----", "red"))
+
+def check_tolerance(config, scales, true_scales, tolerance):
     outside_tolerance = 0
-    for (scale, true_scale, cat) in zip(scales / scales[config.catalogs.index(config.anchor_catalog)], true_scales, config.catalogs):
-    
-        # check for outside of tolerance or not
-        diff = abs(np.log(scale / true_scale))
-        failed = diff > np.log(tolerance)
-    
-        if failed: 
-            outside_tolerance += 1
-    
-        if output: 
-            print(f"Catalog {cat.name:9} scale: {scale:.4f}, true scale: {true_scale:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
+    for (scale, true_scale, cat) in zip(scales / scales[config.anchor_catalog_index], true_scales, config.catalogs):
+        failed, diff = compare_scale(scale, true_scale, tolerance)
+        if failed: outside_tolerance += 1
+
+        print(f"Catalog {cat.name:9} scale: {scale:.4f}, true scale: {true_scale:.4f}, diff: {diff*100:.2f}%", colored("FAIL", "red") if failed else colored("PASS", "green"))
 
     return outside_tolerance
 
@@ -49,58 +98,22 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
     for k in anchors:
 
         # all catalogs are set to their (assumed) scale, except the anchor, which should be recovered
-        local_cats = Catalog_set([Catalog(str(cat.path), cat.freq, cat.name, scale=1 if j == k else assumed_scales[j]) for j, cat in enumerate(cats.catalogs)])
-
-        config = Config(spectral_damping_factor = 5,
-                        spectral_index_theory = spectral_index_theory,
-                        snr_lower_limit = 7,
-                        nsigma = nsigma,
-                        minimum_points = 10,
-                        crowd_radius_arc = None,
-                        minimum_frequency_spacing = 0,
-                        catalogs = local_cats.catalogs,
-                        reference_file = None,
-                        anchor_catalog = local_cats.catalogs[k],
-                        fitting_order = combination_size - 1,
-                        )
+        local_cats = [Catalog(str(cat.path), cat.freq, cat.name, scale=1 if j == k else assumed_scales[j]) for j, cat in enumerate(cats.catalogs)]
+        config = make_config(local_cats, local_cats[k], spectral_index_theory, nsigma, fitting_order=combination_size - 1)
         config.setup(mute=True)
 
         all_combinations = get_combinations(config.catalogs, size=combination_size, required_index=config.anchor_catalog_index, minimum_spacing=config.minimum_frequency_spacing)
-        output_width = len(str(len(all_combinations)))
-
         outputs = Parallel(n_jobs=-1, backend='threading')(delayed(compute_flux_correction_factor)([config.catalogs[j] for j in combo], config) for combo in all_combinations)
+        if not mute: print_progress(config, all_combinations, outputs)
 
-        output_table = []
-        for i, (combination, out) in enumerate(zip(all_combinations, outputs)):
-            combo_cats = [config.catalogs[j] for j in combination]
-
-            if out is not None:
-                if not mute: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", f"Matches: {len(out)}")
-                output_table.append(out)
-            else:
-                if not mute: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in combo_cats)}]", "Matches:", colored("None", "yellow"))
-
-        if not output_table:
-            print(f"Catalog {config.anchor_catalog.name:9} no matches in any combination", colored("FAIL", "red"))
-            outside_tolerance += 1
-            continue
-
-        results = vstack(output_table)
-        tot_wf = calculate_correction_factor_weight(results, config)
-
-        filter = (tot_wf > 0) & (results["correction_factor"] > 0) & np.isfinite(results["correction_factor"])
-        tot_wf = tot_wf[filter]
-        results = results[filter]
-
-        _, mcor, _ = biweight_location(results["spectral_index"], np.log10(results["correction_factor"]), results["spectral_curvature"], weights=tot_wf)
-        mcor = 10**mcor
+        output_table = [out for out in outputs if out is not None]
+        mcor, matches = combined_correction_factor(vstack(output_table), config) if output_table else (np.nan, 0)
 
         # check for outside of tolerance or not
-        diff = abs(np.log(mcor / true_scales[k]))
-        failed = diff > np.log(tolerance)
+        failed, diff = compare_scale(mcor, true_scales[k], tolerance)
         if failed: outside_tolerance += 1
 
-        print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%, matches: {len(results)}", colored("FAIL", "red") if failed else colored("PASS", "green"))
+        print(f"Catalog {config.anchor_catalog.name:9} correction factor: {mcor:.4f}, true scale: {true_scales[k]:.4f}, diff: {diff*100:.2f}%, matches: {matches}", colored("FAIL", "red") if failed else colored("PASS", "green"))
 
         # for wrongly assumed reference scales, show the per-combination estimates, split by whether a wrong reference is included
         bad = split if split is not None else [j for j in range(len(cats.catalogs)) if j != k and assumed_scales[j] != true_scales[j]]
@@ -108,70 +121,14 @@ def check_correction_factor(cats, true_scales, tolerance, combination_size, anch
             per_combination = {True: [], False: []}
             for combination, out in zip(all_combinations, outputs):
                 if out is None: continue
-                wf = calculate_correction_factor_weight(out, config)
-                f = (wf > 0) & (out["correction_factor"] > 0) & np.isfinite(out["correction_factor"])
-                if not f.any(): continue
-                _, cor, _ = biweight_location(out["spectral_index"][f], np.log10(out["correction_factor"][f]), out["spectral_curvature"][f], weights=wf[f])
-                per_combination[any(j in combination for j in bad)].append(10**cor)
+                cor, n = combined_correction_factor(out, config)
+                if n: per_combination[any(j in combination for j in bad)].append(cor)
 
             bad_names = ", ".join(cats.catalogs[j].name for j in bad)
             for with_bad, cors in per_combination.items():
                 if cors: print(f"    combinations {'with' if with_bad else 'without'} {bad_names}: {len(cors)}, correction factor range: {min(cors):.4f} - {max(cors):.4f}")
-        if not mute: print("--------------------------------------------------------------------------")
 
     return outside_tolerance
-
-#### loading the catalogs
-normal_cats,      normal_true_scales,      normal_tag = load_cats("normal", N=100_000)
-constrained_cats, constrained_true_scales, constrained_tag = load_cats("constrained", N=100_000)
-
-#### set the tolerances
-normal_tolerance = 1.05 # for 'normal' data, 5% is good enough
-constrained_tolerance = 1.001 # for constrained data, -any- deviation is concerning, so we take 0.1%
-
-#### available configurations
-normal_config = Config(spectral_damping_factor = 5,
-                spectral_index_theory = -0.8,
-                snr_lower_limit = 7,
-                nsigma = 2,
-                minimum_points = 10,
-                crowd_radius_arc = None,
-                minimum_frequency_spacing = 0,
-                catalogs = normal_cats.catalogs,
-                reference_file = None,
-                anchor_catalog = normal_cats.catalogs[0],
-                )
-
-constrained_config = Config(spectral_damping_factor = 5,
-                spectral_index_theory = -0.8,
-                snr_lower_limit = 7,
-                nsigma = 2,
-                minimum_points = 10,
-                crowd_radius_arc = None,
-                minimum_frequency_spacing = 0,
-                catalogs = constrained_cats.catalogs,
-                reference_file = None,
-                anchor_catalog = constrained_cats.catalogs[0],
-                )
-
-#### Parameters
-debug = False
-minimal_terminal_output = True
-
-#### printing helpers, to keep the terminal output organised per group of tests
-def print_group(title):
-    print(colored(f"\n\n######## {title} ########", "blue", attrs=["bold"]))
-
-def print_subtest(title, tolerance):
-    # anything from 'EXPECTED TO FAIL' onwards is printed in red, such that known failures stand out
-    title, sep, expected = title.partition("EXPECTED TO FAIL")
-    print(colored(f"\n{title}", attrs=["bold"]) + colored(sep + expected, "red", attrs=["bold"]), colored(f"(tolerance: {(tolerance - 1) * 100:g}%)", "yellow"))
-
-def print_result(total_outside_tolerance, total_checks):
-    if total_outside_tolerance == 0:
-        print(colored(f"\n---- ALL PASS ({total_checks}/{total_checks}) ----", "green"))
-    else:
-        print(colored(f"\n---- {total_outside_tolerance}/{total_checks} OUTSIDE TOLERANCE ----", "red"))
 
 
 #############################################################################
@@ -181,12 +138,10 @@ print_group("Basic recovery (all catalogs off-scale)")
 total_outside_tolerance = 0
 total_checks = 0
 
-for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats, constrained_cats],
-                                                                    [normal_config, constrained_config], 
-                                                                    [normal_tolerance, constrained_tolerance], 
-                                                                    [normal_true_scales, constrained_true_scales],
-                                                                    [normal_tag, constrained_tag])):
-
+# for 'normal' data, 5% is good enough. For constrained data (no curvature, all spectral indices at the theory value), -any- deviation is concerning, so we take 0.1%
+for tag, tolerance in [("normal", 1.05), ("constrained", 1.001)]:
+    cats, true_scales = load_cats(tag, N=100_000)
+    config = make_config(cats.catalogs, cats.catalogs[0])
     config.setup(mute=True)
 
 
@@ -197,44 +152,26 @@ for v, (cats, config, tolerance, true_scales, tag) in enumerate(zip([normal_cats
 
     cor_matrix    = np.zeros((len(config.catalogs), len(config.catalogs)))
     weight_matrix = np.zeros((len(config.catalogs), len(config.catalogs)))
-    
+
     all_combinations = get_combinations(config.catalogs, size=2)
-    output_width = len(str(len(all_combinations)))
-    
     outputs = Parallel(n_jobs=-1)(delayed(compute_flux_correction_factor)([config.catalogs[j] for j in combo], config, anchor_override=0) for combo in all_combinations)
-    
-    for i, (combination, out) in enumerate(zip(all_combinations, outputs)):
-        local_cats = [config.catalogs[j] for j in combination]
-        
-        if out is not None:
-            output = out
-    
-            if not minimal_terminal_output: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]", f"Matches: {len(output)}")
-    
-            tot_wf = calculate_correction_factor_weight(output, config)
-    
-            filter = tot_wf > 0
-            tot_wf = tot_wf[filter]
-            output = output[filter]
-            
-            _, _, py = calculate_1d_peak(output["correction_factor"], tot_wf, log=True)
-            
-            y, x = combination
-            cor_matrix[x, y] = 1.0 / py
-            cor_matrix[y, x] = py
-            
-            weight_matrix[y, x] = np.sum(tot_wf)
-            weight_matrix[x, y] = np.sum(tot_wf)
-        else:
-            if not minimal_terminal_output: print(f"({i+1:{output_width}}/{len(all_combinations)})", f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]", "Matches:", colored("None", "yellow"))
-    
-    
+    if not minimal_terminal_output: print_progress(config, all_combinations, outputs)
+
+    for (y, x), output in zip(all_combinations, outputs):
+        if output is None: continue
+
+        tot_wf = calculate_correction_factor_weight(output, config)
+        filter = tot_wf > 0
+        _, _, py = calculate_1d_peak(output["correction_factor"][filter], tot_wf[filter], log=True)
+
+        cor_matrix[x, y] = 1.0 / py
+        cor_matrix[y, x] = py
+        weight_matrix[y, x] = weight_matrix[x, y] = np.sum(tot_wf[filter])
+
     scales = solve_flux_scales(cor_matrix, weight_matrix, normalize=True)
-    
-    if not minimal_terminal_output: print("--------------------------------------------------------------------------")
-    total_outside_tolerance += check_tolerance(config, scales, true_scales, tolerance, output=True)
+
+    total_outside_tolerance += check_tolerance(config, scales, true_scales, tolerance)
     total_checks += len(config.catalogs)
-    
 
 
     ########################################################################################
@@ -301,6 +238,24 @@ scenario_groups = {
         (f"offset{off}{snr}", 20_000, (1.005, 1.001), [1], {"nsigma": nsigma}, f"{off}\" offset, nsigma={nsigma}, {'snr-dependent' if snr else 'flux-independent'} position errors" + (", EXPECTED TO FAIL for now (until offsets are solved)" if snr and off / 0.4 > nsigma else ""))
         for off in [1, 2, 3] for snr in ["", "snr"] for nsigma in [3, 5]
         ],
+    # references only partly covering the anchor, different flux limits, and primary beams (LOFAR-like anchor 4 deg, VLA-like F1400 1.5 deg)
+    "Partial overlap / incompleteness (anchor F144)": [
+        ("overlap",        20_000, (1.005, 1.001), [1], {}, "each reference covers another 2/3 of the field"),
+        ("overlapanchor",  20_000, (1.005, 1.001), [1], {}, "anchor only covers a corner of the references"),
+        ("fluxlimit",      20_000, (1.01,  1.01),  [1], {}, "references with 1, 10 and 50 mJy rms (5 sigma)"),
+        ("pbcorr",         20_000, (1.005, 1.001), [1], {}, "primary beam corrected anchor and F1400"),
+        ("pbuncorr",       20_000, (1.005, 1.001), [1], {"split": [3]}, "F1400 not primary beam corrected, its combinations should be rejected"),
+        ("pbuncorranchor", 20_000, (1.005, 1.001), [1], {}, "anchor not primary beam corrected, EXPECTED TO FAIL"),
+        ],
+    # scale s(S) = s0 * (S / 0.1 Jy)^slope, compared against s0
+    # to be run through calibration_flux_dependance_solver first later on, which should fix the residual flux dependence
+    "Flux-dependent scale (anchor F144)": [
+        ("fluxdepanchor", 20_000, (1.005, 1.001), [1], {}, "anchor slope 0.02, EXPECTED TO FAIL for now"),
+        ("fluxdepref",    20_000, (1.005, 1.001), [1], {"split": [2]}, "F150 at 1.1 with slope 0.02, EXPECTED TO FAIL for now"),
+        # the equal anchor and F150 slopes cancel in the combinations with F150, so this one may pass by coincidence
+        ("fluxdepboth",   20_000, (1.005, 1.001), [1], {"split": [2]}, "anchor and F150 slope 0.02, EXPECTED TO FAIL for now"),
+        ("fluxdepstrong", 20_000, (1.005, 1.001), [1], {}, "anchor slope 0.05, EXPECTED TO FAIL for now"),
+        ],
     }
 
 for group, scenarios in scenario_groups.items():
@@ -309,10 +264,10 @@ for group, scenarios in scenario_groups.items():
     total_checks = 0
 
     for tag, N, tolerances, anchors, options, description in scenarios:
-        cats, true_scales, tag = load_cats(tag, N=N)
+        cats, true_scales = load_cats(tag, N=N)
 
         for combination_size, tolerance in zip([3, 4], tolerances):
-            print_subtest(f"{tag} (N={N}): C{combination_size - 1} correction factor fitting" + (f" - {description}" if description else ""), tolerance)
+            print_subtest(f"{tag} (N={N}): C{combination_size - 1} correction factor fitting - {description}", tolerance)
 
             total_outside_tolerance += check_correction_factor(cats, true_scales, tolerance, combination_size, anchors=anchors, **options, mute=minimal_terminal_output)
             total_checks += len(cats.catalogs) if anchors is None else len(anchors)
