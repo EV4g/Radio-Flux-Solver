@@ -10,7 +10,7 @@ uv run flux_calibrator_cli.py vla_cygnus.fits --freq 336e6 --save-plots
 
 If we have more information, and for example know the sources in this region have a spectral index closer to -0.7, we only want to compare it to a couple handpicked catalogs, and we know there will be few sources, the following command would be run:
 ```bash
-uv run flux_calibrator_cli.py vla_cygnus.fits --freq 336e6 --catalogs wenss,vcss,nvss -c 2 --spectral-index-theory -0.7 --save-plots --save-csv
+uv run flux_calibrator_cli.py vla_cygnus.fits --freq 336e6 --references wenss,vcss,nvss -c 2 --spectral-index-theory -0.7 --save-plots --save-csv
 ```
 
 Let's say we, via a different method, figured out that the image likely has to be re-scaled by 1.4, a quick test to verify could be:
@@ -27,7 +27,7 @@ uv run flux_calibrator_cli.py catalogs/LoTSS_DR3_v1.0.srl_clean.fits --freq 144e
 
 If we want to see how LoTSS DR3 behaves for the galactic-plane, and assuming we have a .fits image of that region, an appropriate command would be:
 ```bash
-uv run flux_calibrator_cli.py catalogs/LoTSS_DR3_v1.0.srl_clean.fits --freq 144e6 --catalogs vlssr,gleam_x_gp,racs_gal,meerkat --reference-file galactic_plane.fits --save-plots
+uv run flux_calibrator_cli.py catalogs/LoTSS_DR3_v1.0.srl_clean.fits --freq 144e6 --references vlssr,gleam_x_gp,racs_gal,meerkat --footprint-file galactic_plane.fits --save-plots
 ```
 
 If we want to measure curvature as function of ra,dec for the whole available sky, and want more signal-to-noise by being more lenient in the source-matcher, we could run:
@@ -39,15 +39,20 @@ uv run flux_calibrator_cli.py catalogs/LoTSS_DR3_v1.0.srl_clean.fits --freq 144e
 To run the program, run `uv run flux_calibrator_cli.py` followed by a selection of arguments.
 
 ### Main arguments
-**`catalog`**\
-This is the main argument to pass: `uv run flux_calibrator_cli.py catalog.fits`, and represents the data you want to compare all reference catalogs. Can be an actual .fits catalog, or a .fits image. In the latter case, PyBDSF will be run to turn it in to a catalog.
+**`anchor`**\
+This is the main argument to pass: `uv run flux_calibrator_cli.py anchor.fits`, and represents the data you want to compare all reference catalogs. Can be an actual .fits catalog, or a .fits image. In the latter case, PyBDSF will be run to turn it in to a catalog.
 
 **`-h`, `--help`**\
 This will print out all available arguments.
 
-**`--catalogs`**\
-This represents the catalogs to which the user's data will be compared.
-Can be either a preset (all, default, small), or a comma-separated list of catalog names, like: `--catalogs wenss,nvss,vlass`.
+**`--references`, default: default**\
+This represents the reference catalogs to which the user's data will be compared.
+Can be either a preset (all, default, small), a comma-separated list of catalog names, like: `--references wenss,nvss,vlass`, or a .csv file with your own reference catalogs:
+```csv
+name, path, freq_mhz, scale
+my_survey, my_survey.fits, 1400, 1
+```
+Paths are relative to the .csv file. Names here override preset catalog names.
 
 **`-f, --freq`**\
 The central frequency of the data. If the data is a .fits image, this can likely be infered from the header without extra input. If you give it a catalog though, you will need to specify it. Unless specified with `--freq-unit`, the unit will be assumed to be in Hz. Example: `--freq 144e6`.
@@ -126,7 +131,10 @@ Ignore catalog matchings if the total number of sources in that catalog match is
 **`--minimum-position-error`, default: None**\
 Normally the source location error is taken from the error values directly in the catalogs. This argument overrides the lower bound of these values. This can be useful if the catalog reports relative errors, but you know that there might be an astrometric offset that is larger than those errors. Values given are in arcseconds.
 
-**`--reference-file`, default: None**\
+**`--reference-dir`, default: catalogs**\
+Directory in which the included reference catalogs are stored.
+
+**`--footprint-file`, default: None**\
 If a reference .fits image is provided, the output is generated for within this region. Useful if you have a catalog and are only interested in a certain sub-region.
 
 **`--spatial-filter`, default: False**\
@@ -155,7 +163,7 @@ Option to change the name of the input file in the debug plots. Can be used for 
 
 ### Config file
 
-All arguments can instead be placed in a simple config file, passed alone or after the catalog:
+All arguments can instead be placed in a simple config file, passed alone or after the anchor:
 ```bash
 `uv run flux_calibrator_cli.py image.fits config.cfg`
 ```
@@ -165,8 +173,8 @@ All arguments can instead be placed in a simple config file, passed alone or aft
 Keys are the same as the flag names without the leading `--` (for example `spectral-model`, `combination-size`, `spectral_damping_factor`). Explicit command line flags always override the config.
 
 ```cfg
-catalog = data/other/image.fits
-catalogs = default
+anchor = data/other/image.fits
+references = default
 spectral-model = ffa
 combination-size = 4
 minimum-frequency-spacing = 1e6

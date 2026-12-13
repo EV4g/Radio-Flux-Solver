@@ -31,3 +31,6 @@ unused/
 
 # include the synthetic data for reproducibility
 !synthetic_testing/synthetic_data/*
+
+# cli runs of the synthetic tests
+synthetic_testing/runs/

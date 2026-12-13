@@ -15,9 +15,9 @@ from time import perf_counter
 from termcolor import colored
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
-_REFERENCE_CATALOG_DIR = _PROJECT_ROOT / "catalogs"  # --reference-catalog-dir target; default: the catalogs/ folder shipped with RFS
+_REFERENCE_CATALOG_DIR = _PROJECT_ROOT / "catalogs"  # --reference-dir target; default: the catalogs/ folder shipped with RFS
 
-def set_reference_catalog_dir(dirpath):
+def set_reference_dir(dirpath):
     """Point the reference-catalog location at dirpath and re-resolve every
     registered catalog against it. Relative paths are taken against the project root."""
     global _REFERENCE_CATALOG_DIR
@@ -334,7 +334,7 @@ class Config:
                  pivot_freq_theory            = 100e6,
                  minimum_position_error       = None,
                  unit_fallback                = None,
-                 reference_file               = None,
+                 footprint_file               = None,
                  footprint_box                = None,
                  spatial_filter               = False,
                  thres_arc                    = 2,
@@ -370,7 +370,7 @@ class Config:
             self.anchor_catalog_name = anchor_catalog_name
             self.anchor_catalog_index = None
 
-        self.reference_file = resolve_catalog_path(reference_file) if reference_file is not None else None
+        self.footprint_file = resolve_catalog_path(footprint_file) if footprint_file is not None else None
         self.footprint_box  = footprint_box
         self.spatial_filter = spatial_filter
         self.thres_arc_override         = thres_arc_override
@@ -395,9 +395,9 @@ class Config:
             self.anchor_catalog_index = self.catalogs.index(self.anchor_catalog)
 
             # auto-spatial-filter reference catalogs to the anchor's coverage
-            if self.spatial_filter and self.reference_file is None and self.footprint_box is None:
+            if self.spatial_filter and self.footprint_file is None and self.footprint_box is None:
                 if self.anchor_catalog.table is False:
-                    self.reference_file = str(self.anchor_catalog.path)
+                    self.footprint_file = str(self.anchor_catalog.path)
                 else:
                     self.anchor_catalog.load()
                     self.footprint_box = compute_footprint_box(
@@ -420,9 +420,9 @@ class Config:
             cat.load()
             n_rows = len(cat.ra) if cat.ra is not None else 0
 
-            # if reference file, remove all points outside of that
-            if self.reference_file is not None:
-                valid = sources_in_fits(cat.ra, cat.dec, self.reference_file)
+            # if footprint file, remove all points outside of that
+            if self.footprint_file is not None:
+                valid = sources_in_fits(cat.ra, cat.dec, self.footprint_file)
                 self.catalogs[i] = cat.create_subset(valid)
             elif self.footprint_box is not None:
                 ra_min, ra_max, dec_min, dec_max = self.footprint_box
@@ -431,7 +431,7 @@ class Config:
                 else:
                     valid = ((cat.ra >= ra_min) & (cat.ra <= ra_max) & (cat.dec >= dec_min) & (cat.dec <= dec_max))
                 self.catalogs[i] = cat.create_subset(valid)
-            if self.reference_file is not None or self.footprint_box is not None:
+            if self.footprint_file is not None or self.footprint_box is not None:
                 if cat is not self.anchor_catalog and not mute:
                     print(f"  {cat.name:14s} load+threshold: {(perf_counter()-t0):.2f}s ({n_rows:>8d} rows) --> {len(self.catalogs[i].ra):>8d} rows kept")
             elif not mute:

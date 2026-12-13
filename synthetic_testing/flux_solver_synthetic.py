@@ -38,7 +38,7 @@ def make_config(catalogs, anchor_catalog, spectral_index_theory=-0.8, nsigma=2, 
                   crowd_radius_arc          = None,
                   minimum_frequency_spacing = 0,
                   catalogs                  = catalogs,
-                  reference_file            = None,
+                  footprint_file            = None,
                   anchor_catalog            = anchor_catalog,
                   fitting_order             = fitting_order,
                   )

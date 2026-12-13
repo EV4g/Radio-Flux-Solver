@@ -1,4 +1,5 @@
 import argparse
+import csv
 import os
 import sys
 import warnings
@@ -8,7 +9,7 @@ from functions import plot_statistics, get_combinations, weighted_bin_stats, wei
 from functions import compute_flux_correction_factor, calculate_correction_factor_weight, biweight_location, report_ignored_cats
 from functions import load_config
 from time import perf_counter
-from catalog_manager import Catalog, Config, Catalog_set, set_reference_catalog_dir
+from catalog_manager import Catalog, Config, Catalog_set, set_reference_dir
 from joblib import Parallel, delayed
 from pathlib import Path
 from astropy.io import fits
@@ -77,11 +78,11 @@ def _is_table_catalog(path):
 
 def _build_parser():
     p = argparse.ArgumentParser(description="Calibrate a radio image or table catalog against reference catalogs.")
-    p.add_argument("catalog",                     nargs="?", help="Path to FITS image or table catalog (the anchor / unknown). A single .cfg file may be given instead.")
+    p.add_argument("anchor",                      nargs="?", help="Path to FITS image or table catalog (the anchor / unknown). A single .cfg file may be given instead.")
     p.add_argument("config",                      nargs="?", help="Optional 'key = value' config file with long flag names as keys; explicit flags override it.")
 
     # basic settings
-    p.add_argument("--catalogs",                  default="default",         help='Preset name (all, default) or comma-separated catalog list.')
+    p.add_argument("--references",                default="default",         help='Preset name (all, default), comma-separated catalog list, or a .csv file with columns name, path, freq_mhz, scale.')
     p.add_argument("-f","--freq",                 type=float, default=None,  help="Central frequency in --freq-unit; for images, inferred from the FITS FREQ axis when present.")
     p.add_argument("--freq-unit",                 choices=list(_FREQ_UNIT_SCALE), default="Hz")
     p.add_argument("--spectral-model",            choices=SPECTRAL_MODELS,   default="cpl", help="Spectral model to use for fitting (default: CPL)")
@@ -112,10 +113,10 @@ def _build_parser():
 
     # additional overrides
     p.add_argument("--scale",                     type=float, default=1,     help="Scale values in the anchor catalog by this amount")
-    p.add_argument("--reference-catalog-dir",     default="catalogs",        help="Directory containing the reference catalog folders (vlssr/, tgss/, ...). Default: the catalogs/ folder shipped with RFS.")
+    p.add_argument("--reference-dir",             default="catalogs",        help="Directory containing the reference catalog folders (vlssr/, tgss/, ...). Default: the catalogs/ folder shipped with RFS.")
     p.add_argument("--minimum-position-error",    type=float, default=None,  help="Set a minimum position error. Sources with lower error at set to this value (Default: None).")
     p.add_argument("--unit-fallback",             action="store_true",       help="Assume deg/Jy for input columns with ambiguous units, instead of stopping (default: False)")
-    p.add_argument("--reference-file",            default=None,              help="Provide reference cutout when giving a large catalog to speed up matching")
+    p.add_argument("--footprint-file",            default=None,              help="FITS image; only sources within its footprint are used (speeds up matching for large catalogs)")
     p.add_argument("--spatial-filter",            action="store_true",       help="Pre-filter reference catalogs to the anchor's spatial coverage (with 10%% margin).")
     p.add_argument("--thres-arc",                 type=float, default=None,  help="Override error based matching with simple thresholding (arcsec)")
     p.add_argument("--crowd-radius-arc",          type=float, default=None,  help="Radius for point crowding penalty (arcsec), (Default: None)")
@@ -132,26 +133,26 @@ def main():
     parser = _build_parser()
     args = parser.parse_args()
 
-    # a config file may be passed alone or after the catalog
-    raw_catalog, raw_config = args.catalog, args.config
-    swap = raw_config is None and raw_catalog is not None and raw_catalog.lower().endswith(".cfg")
-    cli_catalog = None if swap else raw_catalog
-    cli_config  = raw_catalog if swap else raw_config
+    # a config file may be passed alone or after the anchor
+    raw_anchor, raw_config = args.anchor, args.config
+    swap = raw_config is None and raw_anchor is not None and raw_anchor.lower().endswith(".cfg")
+    cli_anchor = None if swap else raw_anchor
+    cli_config = raw_anchor if swap else raw_config
 
     # load config as defaults, then re-parse so explicit flags win
     if cli_config:
         parser.set_defaults(**load_config(cli_config, parser))
         argv = sys.argv[1:].copy()
-        for token in (raw_catalog, raw_config):
+        for token in (raw_anchor, raw_config):
             if token is not None:
                 argv.remove(token)
         args = parser.parse_args(argv)
-        if cli_catalog is not None:
-            args.catalog = cli_catalog
+        if cli_anchor is not None:
+            args.anchor = cli_anchor
         print(f"Using config: {cli_config}")
 
-    if args.catalog is None:
-        raise SystemExit("No input given: pass a FITS catalog and/or a .cfg config file.")
+    if args.anchor is None:
+        raise SystemExit("No input given: pass an anchor FITS catalog/image and/or a .cfg config file.")
 
     start = perf_counter()
 
@@ -167,25 +168,25 @@ def main():
     if args.spectral_model.lower() not in SPECTRAL_MODELS:
         raise SystemExit(f"--spectral-model must be one of {SPECTRAL_MODELS} (got {args.spectral_model}).")
 
-    # reference catalogs should be at --reference-catalog-dir. Defaults to 'catalogs'.
-    if args.reference_catalog_dir != "catalogs":
-        print(f"Using reference catalog dir: {args.reference_catalog_dir}")
-    set_reference_catalog_dir(args.reference_catalog_dir)
+    # reference catalogs should be at --reference-dir. Defaults to 'catalogs'.
+    if args.reference_dir != "catalogs":
+        print(f"Using reference dir: {args.reference_dir}")
+    set_reference_dir(args.reference_dir)
 
     # check for fits file
-    catalog_path = Path(args.catalog)
-    if not catalog_path.exists():
-        raise SystemExit(f"Catalog not found: {catalog_path}")
+    anchor_path = Path(args.anchor)
+    if not anchor_path.exists():
+        raise SystemExit(f"Anchor not found: {anchor_path}")
 
     # check whether the data is a catalog or image, and try to get the frequency
-    is_table = _is_table_catalog(catalog_path)
+    is_table = _is_table_catalog(anchor_path)
     if is_table:
         if args.freq is None:
-            raise SystemExit(f"Table catalog {catalog_path} has no FITS frequency axis. Pass --freq.")
+            raise SystemExit(f"Table catalog {anchor_path} has no FITS frequency axis. Pass --freq.")
         freq_hz = args.freq * _FREQ_UNIT_SCALE[args.freq_unit]
     else:
-        freq_hz = _resolve_freq(catalog_path, args.freq, args.freq_unit)
-    anchor_name = args.anchor_name or catalog_path.stem
+        freq_hz = _resolve_freq(anchor_path, args.freq, args.freq_unit)
+    anchor_name = args.anchor_name or anchor_path.stem
     output_name = args.output_name or anchor_name
 
     if args.output_dir:
@@ -201,7 +202,7 @@ def main():
         sys.stdout = open(outdir / f"{output_name}_run.log", "w")
 
     anchor_cat = Catalog(
-        path=str(catalog_path.absolute()),
+        path=str(anchor_path.absolute()),
         freq_hz=freq_hz,
         name=anchor_name,
         scale=args.scale,
@@ -209,10 +210,22 @@ def main():
         reload_cache=not args.no_reload_cache,
     )
 
-    if args.catalogs in _PRESETS:
-        ref_names = _PRESETS[args.catalogs]
+    # references: a preset, a comma-separated list of names, or a .csv list (name, path, freq_mhz, scale)
+    if args.references in _PRESETS:
+        ref_names = _PRESETS[args.references]
+    elif args.references.lower().endswith(".csv"):
+        csv_path = Path(args.references)
+        if not csv_path.is_file():
+            raise SystemExit(f"Reference list not found: {csv_path}")
+        with open(csv_path, newline="") as f:
+            rows = list(csv.DictReader(f, skipinitialspace=True))
+
+        # get paths from csv. csv names override preset names
+        csv_cats = [Catalog(path=str((csv_path.parent / row["path"]).absolute()), freq_hz=float(row["freq_mhz"]) * 1e6, name=row["name"], scale=float(row["scale"])) for row in rows]
+        Catalog_set(csv_cats)
+        ref_names = [cat.name for cat in csv_cats]
     else:
-        ref_names = [n.strip() for n in args.catalogs.split(",") if n.strip()]
+        ref_names = [n.strip() for n in args.references.split(",") if n.strip()]
 
     available = set(Catalog_set.registry)
     unknown = [n for n in ref_names if n not in available]
@@ -258,7 +271,7 @@ def main():
         # additional
         minimum_position_error      = args.minimum_position_error,
         unit_fallback               = args.unit_fallback,
-        reference_file              = args.reference_file,
+        footprint_file              = args.footprint_file,
         spatial_filter              = args.spatial_filter,
         thres_arc                   = args.thres_arc if args.thres_arc is not None else 2,
         thres_arc_override          = args.thres_arc is not None,
@@ -327,6 +340,7 @@ def main():
 
         if out is not None:
             print(f"({i+1:{output_width}}/{len(all_combinations)})",f"Completed set [{', '.join(f'{cat.name:9}' for cat in local_cats)}]",f"Matches: {len(out)}")
+            out["combination"] = "+".join(cat.name for cat in local_cats)  # keep track of which set each source came from
             output_table.append(out)
 
             if DEBUG_MODE:
@@ -373,6 +387,7 @@ def main():
         sys.exit(1)
 
     if args.save_csv:
+        results["weight"] = total_weighting_factor
         results.write(outdir / f"{output_name}_results.csv", overwrite=True)
 
     ras                 = results["ra"]

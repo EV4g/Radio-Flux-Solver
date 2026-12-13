@@ -57,7 +57,7 @@ def load_config(path, parser):
                 else:
                     values[dest] = value
     except UnicodeDecodeError:
-        raise SystemExit(f"Cannot read config file {path}! (the catalog goes first, then the config)")
+        raise SystemExit(f"Cannot read config file {path}! (the anchor goes first, then the config)")
     return values
 
 def get_beam_size(file):
@@ -1019,6 +1019,7 @@ def compute_flux_correction_factor(cats, config, anchor_override=None, precomput
         "signal_to_noise":      snr,
         "correction_factor":    correction_factor,
         "fitted_flux":          extrapolated_flux_fit,
+        "anchor_flux":          uncorrected_flux,
         "max_separation":       max_sep,
         "point_probability":    p_weight,
         "crowding_parameter":   n_crowd,

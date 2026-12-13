@@ -40,7 +40,7 @@ Which uses `combination-size=4` (matching of 3 catalogs to estimate the fourth) 
 
 Currently supported arguments are:
 ```bash
-flux_calibrator_cli.py [-h] [--catalogs CATALOGS] [-f FREQ]
+flux_calibrator_cli.py [-h] [--references REFERENCES] [-f FREQ]
                               [--freq-unit {Hz,MHz,GHz}] [--spectral-model {cpl,ffa,ssa}]
                               [-c COMBINATION_SIZE] [--fitting-order FITTING_ORDER]
                               [--spectral_damping_factor SPECTRAL_DAMPING_FACTOR]
@@ -56,13 +56,13 @@ flux_calibrator_cli.py [-h] [--catalogs CATALOGS] [-f FREQ]
                               [--save-correction-factors] [--output-name OUTPUT_NAME]
                               [--save-plots] [--save-csv] [--logging]
                               [--output-dir OUTPUT_DIR] [--anchor-name ANCHOR_NAME]
-                              [--scale SCALE]
+                              [--scale SCALE] [--reference-dir REFERENCE_DIR]
                               [--minimum-position-error MINIMUM_POSITION_ERROR]
-                              [--unit-fallback] [--reference-file REFERENCE_FILE]
+                              [--unit-fallback] [--footprint-file FOOTPRINT_FILE]
                               [--spatial-filter] [--thres-arc THRES_ARC]
                               [--crowd-radius-arc CROWD_RADIUS_ARC] [--n-jobs N_JOBS]
                               [--debug] [--no-reload-cache] [--seed SEED]
-                              [catalog] [config]
+                              [anchor] [config]
 ```
 
 #### Currently included reference survey catalogs

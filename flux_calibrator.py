@@ -67,7 +67,7 @@ lofar_dr3_config = Config(spectral_damping_factor = 5,
                            crowd_radius_arc = None,
                            minimum_frequency_spacing = 0,
                            catalog_names = [cat.name for cat in all_catalogs],
-                           reference_file = None,
+                           footprint_file = None,
                            anchor_catalog_name = "lofar_dr3",
                            )
 
@@ -78,7 +78,7 @@ default_config = Config(spectral_damping_factor = 5,
                         crowd_radius_arc = None,
                         minimum_frequency_spacing = 0,
                         catalog_names = ["racs_gal", "meerkat", "tgss", "gleam_300", "gleam_xgp", "lofar"],
-                        reference_file = None,
+                        footprint_file = None,
                         anchor_catalog_name = "lofar",
                         )
 
@@ -89,7 +89,7 @@ cygnus_config = Config(spectral_damping_factor = 5,
                        crowd_radius_arc = None,
                        minimum_frequency_spacing = 0,
                        catalog_names = ["racs_low", "vlssr", "tgss", "gleam_300", "nvss", "wenss", "lofar_dr3", "cygnus"],
-                       reference_file = None,
+                       footprint_file = None,
                        anchor_catalog_name = "cygnus",
                        )
 
@@ -102,7 +102,7 @@ test_config = Config(spectral_damping_factor = 5,
                      minimum_frequency_spacing = 50e6,
                      catalog_names = ["tgss", "gleam_300", "gleam_xgp", "meerkat", "racs_mid", "racs_high", "lofar"],
                      #catalog_names = ["tgss", "gleam_300", "gleam_xgp", "meerkat_w44", "racs_gal", "racs_mid", "racs_high"],
-                     reference_file = None,
+                     footprint_file = None,
                      anchor_catalog_name = "lofar"
                      #anchor_catalog_name = "meerkat_w44",
                      )
